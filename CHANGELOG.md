@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.0](https://github.com/jl917/mcp-kit/compare/v3.0.0...v3.1.0) (2026-12-06)
+
+
+### Features
+
+* **tools:** add 15 Slack MCP tools over the Slack Web API ([#65](https://github.com/jl917/mcp-kit/issues/65)) ([7538eed](https://github.com/jl917/mcp-kit/commit/7538eeda596f3ec54aa3091b29addb1a8076fe8d))
+
 ## [3.0.0](https://github.com/jl917/mcp-kit/compare/v2.4.1...v3.0.0) (2026-09-29)
 
 
