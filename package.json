@@ -1,7 +1,7 @@
 {
   "name": "@julong/mcp-kit",
   "version": "3.0.0",
-  "description": "Use this skill to fetch KRW exchange rates, TMDB movie listings, and local system metrics via the mcp-kit CLI. Scrapes Naver, Google, and Daum with Playwright for USD, CNY, JPY, and EUR rates, reads now playing, upcoming, and recommended movies from the TMDB v3 API, and reports battery, memory, CPU, and disk usage of the machine it runs on.",
+  "description": "Use this skill to fetch KRW exchange rates, TMDB movie listings, local system metrics, and Slack workspace activity via the mcp-kit CLI. Scrapes Naver, Google, and Daum with Playwright for USD, CNY, JPY, and EUR rates, reads now playing, upcoming, and recommended movies from the TMDB v3 API, reports battery, memory, CPU, and disk usage of the machine it runs on, and reads, posts, and collects Slack channel and thread activity through the Slack Web API.",
   "license": "ISC",
   "type": "module",
   "packageManager": "pnpm@9.12.1",

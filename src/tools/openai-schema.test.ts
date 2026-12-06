@@ -81,7 +81,7 @@ const entries = Object.entries(tools);
 
 describe('OpenAI tool schema conformance', () => {
   it('should cover every exported tool', () => {
-    expect(entries.length).toBe(10);
+    expect(entries.length).toBe(25);
   });
 
   // 가이드: "All fields in `properties` must be marked as `required`."
