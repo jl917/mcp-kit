@@ -13,6 +13,7 @@ mcp-kit/
 │   ├── exchange/       # Exchange-rate scraping domain
 │   ├── tmdb/           # TMDB movie lookup domain
 │   ├── system/         # Host metrics domain (battery / memory / CPU / disk)
+│   ├── slack/          # Slack Web API domain (messages, threads, channels, digests)
 │   └── common/         # Shared kit (never published separately, inlined into the bundle)
 ├── docs/               # Rspress documentation site content
 ├── scripts/            # Rspress plugin
@@ -72,7 +73,13 @@ src/tools/
 ├── movie.ts        # nowPlayingMoviesTool, upcomingMoviesTool, movieRecommendationsTool definitions
 ├── movie.test.ts
 ├── system.ts       # systemBatteryTool, systemMemoryTool, systemCpuTool, systemDiskTool, systemInfoTool definitions
-└── system.test.ts
+├── system.test.ts
+├── slack-schema.ts   # Input schemas, fail()/json() helpers shared by every Slack tool
+├── slack.ts          # slack_send_message, slack_reply_thread, slack_add_reaction
+├── slack-read.ts     # slack_list_channels, slack_get_channel_history, slack_get_thread, slack_search_messages, slack_get_user_info
+├── slack-digest.ts   # slack_summarize_channel, slack_summarize_thread, slack_daily_report
+├── slack-insight.ts  # slack_extract_action_items, slack_find_decisions, slack_find_unanswered, slack_project_status
+└── slack.test.ts     # Every Slack handler, against a mocked Slack Web API
 ```
 
 ### `src/exchange/` — Exchange-Rate Scraping Domain
@@ -125,6 +132,38 @@ Three decisions in this domain exist because the raw numbers answer the wrong qu
 
 `readSnapshot()` reads the requested sections concurrently, so asking for all four costs about as much as asking for CPU alone. A section that fails becomes `null` and the reason lands in `errors`, which is what separates "could not read the battery" from "this machine has no battery".
 
+### `src/slack/` — Slack Web API Domain
+
+Calls the [Slack Web API](https://docs.slack.dev/reference/methods) at `https://slack.com/api` over `fetch`, the same way `src/tmdb/` does. No browser and no extra dependency, so the whole domain is bundled like the rest of the source.
+
+```
+src/slack/
+├── index.ts        # Domain entry point (re-exports)
+├── types.ts        # Base URL, env keys, limits, raw Slack shapes, MessageRecord / ChannelSummary / UserSummary
+├── client.ts       # Credential resolution, URL building, GET / POST with a timeout and envelope checking
+├── normalize.ts    # ts ↔ ISO, mention and link rendering, raw payload → the types above
+├── query.ts        # Time window resolution (since / until / hours), limit clamping
+├── team.ts         # auth.test (who the token is), permalink building
+├── users.ts        # User lookup and name cache, directory search by display name
+├── channels.ts     # Channel listing, name → id resolution, opening a direct message
+├── messages.ts     # History, thread, search, post, reaction
+├── analyze.ts      # Question detection, keyword candidates, unanswered detection, thread grouping
+└── digest.ts       # Shared material collection for the automation tools
+```
+
+Authentication comes from the environment: `SLACK_BOT_TOKEN` (a bot token, `xoxb-`) or `SLACK_USER_TOKEN` (a user token, `xoxp-`). Both are sent as `Authorization: Bearer`. A caller states which kind it prefers; that only orders the choice, so a method that accepts just one kind still receives the other and Slack answers with `not_allowed_token_type` rather than the client guessing. `slack_search_messages` is the one tool that needs the user token — `search.messages` refuses bot tokens.
+
+Unlike TMDB, **no Slack credential is embedded at build time.** The TMDB key is a read-only key issued for public use, but a Slack token carries a workspace's conversations and write access — anyone holding the bundle could use it to enter the workspace. Slack tokens are read at call time only.
+
+Four decisions in this domain exist because the raw API answers the wrong question:
+
+- **Failure arrives as HTTP 200.** Slack reports application-level errors in the body (`ok: false` with a code like `channel_not_found`), so checking the status alone misses them. `slackCall()` opens that envelope and turns a failed one into a thrown error carrying Slack's code. Rate limits arrive as HTTP 429 with `retry-after` in seconds, which is put in the message so the caller learns how long to hold off.
+- **History comes back newest first.** A model summarizing a conversation needs to follow it forward, so `fetchHistory()` sorts ascending. System messages (`subtype` join / leave / rename) are dropped by default — they are not conversation.
+- **Message bodies are not written for people.** Slack sends `<@U123>`, `<#C1|dev>` and `<https://x|label>`. Left as is, a summarizing model cannot tell that `U123` is a person, so `renderText()` resolves the ids it knows (cached per process through `users.ts`) and strips the brackets from the rest. Permalinks are assembled from the one cached `auth.test` response instead of calling `chat.getPermalink` per message.
+- **The automation tools do not call an LLM.** `src/common/agent` is test-only and must stay out of `dist/`, so a server-side summarizer would drag langchain into the published bundle. Instead `digest.ts` and `analyze.ts` collect the transcript, participant counts, thread grouping and keyword-matched candidates, and the model that called the tool writes the prose. `analyze.ts` reports *why* each candidate was picked (`matchedKeywords`) so the model can discard a bad hit.
+
+`findUnanswered()` is the one piece of real judgement in the domain: a top-level message that reads as a question, has no thread reply, and has no reaction. Reactions count as a lightweight acknowledgement by default. Because some teams answer in the channel rather than in a thread, each candidate also reports how many later channel messages from other people fell inside `followUpMinutes`, leaving the final call to the model.
+
 ### `docs/` + `rspress.config.ts` — Rspress Documentation Site
 
 ```
@@ -168,7 +207,8 @@ graph TD
         Exchange["src/exchange<br/>Naver / Google / Daum scrapers"]
         Tmdb["src/tmdb<br/>TMDB v3 REST client"]
         System["src/system<br/>systeminformation collectors"]
-        Tools["src/tools<br/>exchange_rates · exchange_rate<br/>movies_now_playing · movies_upcoming · movie_recommendations<br/>system_battery · system_memory · system_cpu · system_disk · system_info"]
+        Slack["src/slack<br/>Slack Web API client · digests"]
+        Tools["src/tools<br/>exchange_rates · exchange_rate<br/>movies_now_playing · movies_upcoming · movie_recommendations<br/>system_battery · system_memory · system_cpu · system_disk · system_info<br/>slack_send_message · slack_reply_thread · slack_add_reaction<br/>slack_list_channels · slack_get_channel_history · slack_get_thread · slack_search_messages · slack_get_user_info<br/>slack_summarize_channel · slack_summarize_thread · slack_daily_report<br/>slack_extract_action_items · slack_find_decisions · slack_find_unanswered · slack_project_status"]
         Entries["src/index.ts · server.ts · cli.ts"]
         Site["docs + rspress.config.ts<br/>Rspress documentation site"]
     end
@@ -177,6 +217,7 @@ graph TD
     Exchange --> Tools
     Tmdb --> Tools
     System --> Tools
+    Slack --> Tools
     Tools --> Entries
     Agent -.->|"used only by agent.test.ts<br/>(not in dist)"| Entries
     Entries -.->|"README → /api page"| Site
@@ -233,7 +274,7 @@ flowchart LR
 ## Separation of Concerns
 
 1. **Tool definitions live in `src/tools/`** — the MCP-facing interface belongs only here
-2. **Domain logic lives in `src/exchange/`, `src/tmdb/`, `src/system/`** — scraping, parsing, timeout handling
+2. **Domain logic lives in `src/exchange/`, `src/tmdb/`, `src/system/`, `src/slack/`** — scraping, parsing, timeout handling
 3. **Shared MCP server/CLI logic lives in `src/common/kit/`** — server creation, CLI parsing, error handling
 4. **`src/server.ts`** only passes the tool objects to `createMcpServer()` (a very thin layer)
 5. **`src/cli.ts`** only passes the tool objects to `runCli()` (a very thin layer)
@@ -244,5 +285,6 @@ flowchart LR
 - **New portal/currency**: add a scraper under `src/exchange/providers/` and the constant in `src/exchange/types.ts`
 - **New TMDB endpoint**: add the call in `src/tmdb/movies.ts` and the response type in `src/tmdb/types.ts`
 - **New host metric**: add the section name to `SECTIONS` in `src/system/types.ts`, the conversion in `src/system/normalize.ts`, and the reader in `src/system/collect.ts`
+- **New Slack method**: call it through `slackGet()` / `slackPost()` in the matching `src/slack/*.ts`, put the response type in `src/slack/types.ts`, and expose it from the matching `src/tools/slack*.ts`
 - **New shared capability**: add a module under `src/common/kit/`
 - **Build config changes**: edit the root `tsup.config.ts`

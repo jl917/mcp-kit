@@ -1,6 +1,6 @@
 # @julong/mcp-kit
 
-Use this skill to fetch KRW exchange rates, TMDB movie listings, and local system metrics via the mcp-kit CLI. Scrapes Naver, Google, and Daum with Playwright for USD, CNY, JPY, and EUR rates, reads now playing, upcoming, and recommended movies from the TMDB v3 API, and reports battery, memory, CPU, and disk usage of the machine it runs on.
+Use this skill to fetch KRW exchange rates, TMDB movie listings, local system metrics, and Slack workspace activity via the mcp-kit CLI. Scrapes Naver, Google, and Daum with Playwright for USD, CNY, JPY, and EUR rates, reads now playing, upcoming, and recommended movies from the TMDB v3 API, reports battery, memory, CPU, and disk usage of the machine it runs on, and reads, posts, and collects Slack channel and thread activity through the Slack Web API.
 
 > 이 문서는 손으로 관리합니다. `src/tools/`의 도구를 추가·변경하면 이 파일과
 > `skills/mcp-kit-cli/SKILL.md`를 함께 고칩니다. 생성 스크립트는 없습니다.
@@ -18,7 +18,8 @@ MCP 클라이언트 설정에 아래를 추가합니다.
       "command": "npx",
       "args": ["-y", "@julong/mcp-kit"],
       "env": {
-        "TMDB_API_KEY": "<value>"
+        "TMDB_API_KEY": "<value>",
+        "SLACK_BOT_TOKEN": "<value>"
       }
     }
   }
@@ -68,6 +69,21 @@ mcp-kit-cli <toolName> [...args]
 | `systemCpuTool` | `system_cpu` | CPU 사용률 |
 | `systemDiskTool` | `system_disk` | 파일 시스템 용량 |
 | `systemInfoTool` | `system_info` | 위 네 항목을 한 번에 |
+| `slackSendMessageTool` | `slack_send_message` | 채널·사용자에게 메시지 전송 |
+| `slackReplyThreadTool` | `slack_reply_thread` | 스레드에 답글 작성 |
+| `slackAddReactionTool` | `slack_add_reaction` | 이모지 리액션 추가 |
+| `slackListChannelsTool` | `slack_list_channels` | 채널 목록 조회 |
+| `slackGetChannelHistoryTool` | `slack_get_channel_history` | 채널 대화 내역 조회 |
+| `slackGetThreadTool` | `slack_get_thread` | 스레드 전체 대화 조회 |
+| `slackSearchMessagesTool` | `slack_search_messages` | 메시지 검색 (사용자 토큰 필요) |
+| `slackGetUserInfoTool` | `slack_get_user_info` | 사용자 정보 조회 |
+| `slackSummarizeChannelTool` | `slack_summarize_channel` | 채널 요약용 재료 수집 |
+| `slackSummarizeThreadTool` | `slack_summarize_thread` | 스레드 요약용 재료 수집 |
+| `slackDailyReportTool` | `slack_daily_report` | 여러 채널의 일일 보고서 재료 |
+| `slackExtractActionItemsTool` | `slack_extract_action_items` | 할 일·담당자 후보 추출 |
+| `slackFindDecisionsTool` | `slack_find_decisions` | 의사결정 후보 추출 |
+| `slackFindUnansweredTool` | `slack_find_unanswered` | 미응답 질문 탐색 |
+| `slackProjectStatusTool` | `slack_project_status` | 주제별 진행 상황 수집 |
 
 ## Argument Rules
 
@@ -516,14 +532,437 @@ mcp-kit-cli systemInfoTool '["battery"]'
 # → {"collectedAt":"2026-09-25T01:15:00.000Z","battery":{"percent":100,...}}
 ```
 
+### Slack
+
+[Slack Web API](https://docs.slack.dev/reference/methods)를 `https://slack.com/api`로 직접
+호출합니다. 브라우저도 추가 의존성도 쓰지 않습니다.
+
+#### 준비
+
+1. <https://api.slack.com/apps>에서 앱을 만듭니다.
+2. **OAuth & Permissions**에서 아래 스코프를 넣고 워크스페이스에 설치합니다.
+
+| 쓰려는 도구 | 필요한 스코프 |
+|---|---|
+| `slack_send_message`, `slack_reply_thread` | `chat:write` (1:1 전송은 `im:write`도) |
+| `slack_add_reaction` | `reactions:write` |
+| `slack_list_channels` | `channels:read`, `groups:read` |
+| 채널을 읽는 모든 도구 | `channels:history`, `groups:history` |
+| `slack_get_user_info`, 보낸 사람 이름 표시 | `users:read` |
+| `slack_search_messages` | `search:read` — **사용자 토큰만** 받습니다 |
+
+3. 봇 토큰(`xoxb-`)을 `SLACK_BOT_TOKEN`에, 검색을 쓸 경우 사용자 토큰(`xoxp-`)을
+   `SLACK_USER_TOKEN`에 넣습니다.
+4. 읽을 채널마다 앱을 초대합니다. 초대하지 않으면 `not_in_channel`이 돌아옵니다.
+
+#### 공통 규칙
+
+- **채널은 이름이나 id로 지정합니다.** `dev`, `#dev`, `C0123ABCD`가 모두 됩니다.
+  이름으로 주면 `conversations.list`에서 한 번 찾아 캐시합니다.
+- **사람은 표시 이름이나 id로 지정합니다.** `@jane`, `jane`, `U0123ABCD`. 1:1 전송은
+  `conversations.open`으로 대화를 먼저 열고 그 `D...` 채널로 보냅니다.
+- **기간은 `since`/`until`/`hours`로 정합니다.** `since`가 있으면 그것을 쓰고, 없으면
+  `hours`(기본 24)만큼 되돌아봅니다. `2026-12-06`처럼 날짜만 주면 실행 환경의 지역
+  시간대 자정으로 읽습니다.
+- **`ts`는 Slack의 메시지 식별자입니다.** `1796529600.001200` 형태이고, 스레드를
+  가리킬 때는 부모 메시지의 `ts`를 씁니다.
+- **실패는 Slack의 오류 코드를 그대로 전달합니다.** `channel_not_found`,
+  `not_in_channel`, `missing_scope`, `not_allowed_token_type`, `ratelimited`가 그대로
+  `Error: ...`에 담깁니다.
+- **본문의 멘션과 링크는 사람이 읽는 형태로 바뀝니다.** `<@U123>`은 `@jane`,
+  `<#C1|dev>`는 `#dev`, `<https://x|라벨>`은 `라벨 (https://x)`가 됩니다.
+
+반환되는 메시지 한 건은 아래 형태입니다. 값이 없는 항목은 빠집니다.
+
+```ts
+interface Message {
+  ts: string;
+  /** ts를 ISO 8601로 바꾼 값 */
+  time: string;
+  /** 보낸 사람의 표시 이름. 찾지 못하면 id */
+  user: string;
+  text: string;
+  /** 스레드 답글인 경우에만 */
+  threadTs?: string;
+  /** 스레드 부모인 경우에만 */
+  replyCount?: number;
+  /** "thumbsup:3, eyes:1" */
+  reactions?: string;
+  files?: string[];
+  permalink?: string;
+}
+```
+
+#### `slack_send_message`
+
+채널이나 사람에게 메시지를 보냅니다.
+
+```sh
+mcp-kit-cli slackSendMessageTool <target> <text> [threadTs] [replyBroadcast] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `target` | `string` | (null 불가) | 채널(`dev`, `#dev`, `C0123ABCD`) 또는 사람(`@jane`, `U0123ABCD`) |
+| `text` | `string` | (null 불가) | 본문. 비어 있으면 Slack을 부르지 않고 실패 |
+| `threadTs` | `string \| null` | 새 메시지로 보냄 | 주면 그 스레드의 답글로 달림 |
+| `replyBroadcast` | `boolean \| null` | `false` | 스레드 답글을 채널에도 보임. `threadTs`가 있을 때만 적용 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms). 0 이하도 `10000` |
+
+**Returns** `{ channelId, kind: "channel" | "user", ts, permalink }`
+
+```sh
+mcp-kit-cli slackSendMessageTool '#dev' '배포 시작합니다'
+# → {"channelId":"C0123ABCD","kind":"channel","ts":"1796534600.000100","permalink":"https://team.slack.com/archives/C0123ABCD/p1796534600000100"}
+
+mcp-kit-cli slackSendMessageTool '@jane' '확인 부탁해요'
+# → {"channelId":"D0123ABCD","kind":"user",...}
+```
+
+#### `slack_reply_thread`
+
+스레드에 답글을 답니다.
+
+```sh
+mcp-kit-cli slackReplyThreadTool <channel> <threadTs> <text> [replyBroadcast] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channel` | `string` | (null 불가) | 대상 채널 |
+| `threadTs` | `string` | (null 불가) | 스레드 부모 메시지의 `ts` |
+| `text` | `string` | (null 불가) | 본문 |
+| `replyBroadcast` | `boolean \| null` | `false` | 답글을 채널에도 보임 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ channelId, kind, ts, permalink }`
+
+```sh
+mcp-kit-cli slackReplyThreadTool dev 1796530200.000300 '확인했습니다'
+```
+
+#### `slack_add_reaction`
+
+메시지에 이모지 리액션을 추가합니다.
+
+```sh
+mcp-kit-cli slackAddReactionTool <channel> <ts> <name> [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channel` | `string` | (null 불가) | 대상 채널 |
+| `ts` | `string` | (null 불가) | 리액션을 달 메시지의 `ts` |
+| `name` | `string` | (null 불가) | 이모지 이름. `:thumbsup:`처럼 콜론이 붙어 오면 떼어 냄 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ channelId, ts, reaction }`
+
+```sh
+mcp-kit-cli slackAddReactionTool dev 1796529600.000100 thumbsup
+# → {"channelId":"C0123ABCD","ts":"1796529600.000100","reaction":"thumbsup"}
+```
+
+#### `slack_list_channels`
+
+토큰이 볼 수 있는 대화 목록을 가져옵니다.
+
+```sh
+mcp-kit-cli slackListChannelsTool [types] [limit] [includeArchived] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `types` | `string \| null` | `public_channel,private_channel` | `public_channel`, `private_channel`, `mpim`, `im`을 쉼표로 이은 값 |
+| `limit` | `number \| null` | `1000` | 가져올 채널 수. 상한도 `1000` |
+| `includeArchived` | `boolean \| null` | 제외 | 보관된 채널도 포함 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ channelCount, channels: { id, name, isPrivate, isArchived, isMember, memberCount, topic, purpose }[] }`
+
+```sh
+mcp-kit-cli slackListChannelsTool
+# → {"channelCount":2,"channels":[{"id":"C0123ABCD","name":"dev","isPrivate":false,...}]}
+```
+
+#### `slack_get_channel_history`
+
+채널의 기간 내 대화를 오래된 순으로 가져옵니다.
+
+```sh
+mcp-kit-cli slackGetChannelHistoryTool <channel> [limit] [since] [until] [hours] [includeSystem] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channel` | `string` | (null 불가) | 대상 채널 |
+| `limit` | `number \| null` | `100` | 가져올 메시지 수. `1000`을 넘으면 `1000`으로 자름 |
+| `since` | `string \| null` | `hours`만큼 되돌아감 | 시작 시각. ISO 8601 |
+| `until` | `string \| null` | 현재까지 | 끝 시각. ISO 8601 |
+| `hours` | `number \| null` | `24` | `since` 없이 되돌아볼 시간. 0 이하도 `24` |
+| `includeSystem` | `boolean \| null` | 제외 | 참여·퇴장 같은 시스템 메시지 포함 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ channel, channelId, window, messageCount, hasMore, messages: Message[] }`
+
+```sh
+mcp-kit-cli slackGetChannelHistoryTool dev 50 null null 6
+# → {"channelId":"C0123ABCD","window":{"since":"2026-12-05T22:00:00.000Z","until":null},"messageCount":12,...}
+```
+
+#### `slack_get_thread`
+
+스레드의 부모와 답글 전체를 가져옵니다.
+
+```sh
+mcp-kit-cli slackGetThreadTool <channel> <ts> [limit] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channel` | `string` | (null 불가) | 대상 채널 |
+| `ts` | `string` | (null 불가) | 스레드 부모의 `ts`. 답글의 `ts`를 줘도 같은 스레드를 돌려줌 |
+| `limit` | `number \| null` | `1000` | 가져올 메시지 수 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ channel, channelId, parentTs, messageCount, participants, parent: Message | null, replies: Message[] }`
+
+```sh
+mcp-kit-cli slackGetThreadTool dev 1796530200.000300
+# → {"parentTs":"1796530200.000300","messageCount":5,"participants":["jane","bob"],...}
+```
+
+#### `slack_search_messages`
+
+워크스페이스 메시지를 검색합니다. **사용자 토큰(`SLACK_USER_TOKEN`)이 필요합니다** —
+봇 토큰으로 부르면 `not_allowed_token_type`이 돌아옵니다.
+
+```sh
+mcp-kit-cli slackSearchMessagesTool <query> [count] [page] [sort] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `query` | `string` | (null 불가) | 검색어. `in:#dev`, `from:@jane`, `after:2026-12-01`, `"따옴표 구문"` 연산자를 그대로 받음 |
+| `count` | `number \| null` | `20` | 가져올 결과 수. `100`을 넘으면 `100`으로 자름 |
+| `page` | `number \| null` | `1` | 1부터 세는 쪽 번호 |
+| `sort` | `"score" \| "timestamp" \| null` | `score` | `score`는 관련도순, `timestamp`는 최신순 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ query, total, page, pageCount, matches: (Message & { channelId, channelName })[] }`
+
+```sh
+mcp-kit-cli slackSearchMessagesTool 'in:#dev 배포' 10
+# → {"total":37,"page":1,"pageCount":4,"matches":[{"channelName":"dev","user":"bob",...}]}
+```
+
+#### `slack_get_user_info`
+
+사용자 정보를 가져옵니다.
+
+```sh
+mcp-kit-cli slackGetUserInfoTool <user> [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `user` | `string` | (null 불가) | id(`U0123ABCD`)면 바로 읽고, 이름(`@jane`, `jane`)이면 구성원 목록에서 찾음 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ id, name, realName, title, statusText, isBot, isDeleted, timezone }`
+
+```sh
+mcp-kit-cli slackGetUserInfoTool '@jane'
+# → {"id":"U0123ABCD","name":"jane","realName":"Jane Roe","title":"Engineer",...}
+```
+
+### Slack 업무 자동화
+
+아래 일곱 도구는 **요약문이나 보고서 문장을 직접 쓰지 않습니다.** 대화와 통계, 그리고
+낱말이 걸린 후보를 모아 돌려주고, 문장을 쓰는 일은 이 도구를 호출한 모델이 합니다.
+서버가 LLM을 부르지 않으므로 배포 번들에 LLM 의존성이 들어가지 않고, 요약 품질은
+호출하는 쪽 모델에 달려 있습니다.
+
+`slack_extract_action_items`·`slack_find_decisions`·`slack_project_status`는 걸린 낱말을
+`matchedKeywords`에 함께 담습니다. 낱말은 후보를 고르는 그물일 뿐이고, 무엇이 실제 할
+일이고 결정인지는 모델이 문맥을 보고 정합니다. 쓰인 낱말 묶음은 응답의 `keywords`에
+그대로 들어갑니다.
+
+#### `slack_summarize_channel`
+
+채널 요약에 쓸 대화와 참여자 통계를 모읍니다.
+
+```sh
+mcp-kit-cli slackSummarizeChannelTool <channel> [limit] [since] [until] [hours] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channel` | `string` | (null 불가) | 요약할 채널 |
+| `limit` | `number \| null` | `100` | 가져올 메시지 수. 상한 `1000` |
+| `since` | `string \| null` | `hours`만큼 되돌아감 | 시작 시각 |
+| `until` | `string \| null` | 현재까지 | 끝 시각 |
+| `hours` | `number \| null` | `24` | 되돌아볼 시간 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ channel, channelId, window, messageCount, threadCount, hasMore, participants, messages: Message[] }`
+
+```sh
+mcp-kit-cli slackSummarizeChannelTool dev null null null 24
+# → {"messageCount":42,"threadCount":9,"participants":[{"id":"U01...","name":"jane","messageCount":14}],...}
+```
+
+#### `slack_summarize_thread`
+
+스레드 요약에 쓸 대화 전체를 모읍니다.
+
+```sh
+mcp-kit-cli slackSummarizeThreadTool <channel> <ts> [limit] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channel` | `string` | (null 불가) | 대상 채널 |
+| `ts` | `string` | (null 불가) | 스레드 부모의 `ts` |
+| `limit` | `number \| null` | `1000` | 가져올 메시지 수 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ channel, channelId, parentTs, messageCount, participants, parent, replies }`
+
+#### `slack_daily_report`
+
+여러 채널의 기간 내 활동을 채널별·사람별로 묶습니다.
+
+```sh
+mcp-kit-cli slackDailyReportTool <channels> [limit] [since] [until] [hours] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channels` | `string` | (null 불가) | 채널을 쉼표로 이은 값 (`dev,design,C0123ABCD`). 빈 항목과 중복은 버림 |
+| `limit` | `number \| null` | `100` | 채널 하나당 가져올 메시지 수 |
+| `since` | `string \| null` | `hours`만큼 되돌아감 | 시작 시각 |
+| `until` | `string \| null` | 현재까지 | 끝 시각 |
+| `hours` | `number \| null` | `24` | 되돌아볼 시간 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ window, requestedChannels, messageCount, failures, byPerson, channels }`
+
+읽지 못한 채널은 `failures`에 이유와 함께 담기고 나머지는 그대로 돌려줍니다. 모든
+채널이 실패하면 `Error: every channel failed — ...`가 됩니다.
+
+```sh
+mcp-kit-cli slackDailyReportTool 'dev,design'
+# → {"messageCount":71,"failures":[],"byPerson":[{"name":"jane","messageCount":22,"channels":["dev","design"]}],...}
+```
+
+#### `slack_extract_action_items`
+
+할 일로 읽히는 메시지를 걸린 낱말과 멘션된 담당자 후보까지 모읍니다.
+
+```sh
+mcp-kit-cli slackExtractActionItemsTool <channel> [threadTs] [limit] [since] [until] [hours] [timeoutMs]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channel` | `string` | (null 불가) | 대상 채널 |
+| `threadTs` | `string \| null` | 채널 전체를 봄 | 주면 그 스레드만 봄. 이때 기간은 적용되지 않고 `window`가 `null` |
+| `limit` | `number \| null` | `100` | 가져올 메시지 수 |
+| `since` | `string \| null` | `hours`만큼 되돌아감 | 시작 시각 |
+| `until` | `string \| null` | 현재까지 | 끝 시각 |
+| `hours` | `number \| null` | `24` | 되돌아볼 시간 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+
+**Returns** `{ scope: "channel" | "thread", channel, channelId, window, messageCount, participants, keywords, candidateCount, candidates }`
+
+`candidates`의 각 항목은 `Message`에 `matchedKeywords`와 `mentionedUsers`가 붙은 형태입니다.
+
+```sh
+mcp-kit-cli slackExtractActionItemsTool dev
+# → {"scope":"channel","candidateCount":3,"candidates":[{"user":"jane","text":"@bob 릴리스 노트 작성 부탁해요","matchedKeywords":["부탁","작성"],"mentionedUsers":["bob"]}],...}
+```
+
+#### `slack_find_decisions`
+
+의사결정으로 읽히는 메시지를 모읍니다. 인자와 반환 형태는
+`slack_extract_action_items`와 같고, 낱말 묶음만 다릅니다 (`결정`, `확정`, `하기로`,
+`승인`, `decided`, `agreed` 등).
+
+```sh
+mcp-kit-cli slackFindDecisionsTool dev null null 2026-12-01
+# → {"candidateCount":2,"candidates":[{"user":"bob","text":"내일 오전 배포로 결정했습니다","matchedKeywords":["결정"]}],...}
+```
+
+#### `slack_find_unanswered`
+
+답이 달리지 않은 질문 후보를 찾습니다. 기준은 세 가지입니다 — 스레드 부모(또는 단독)
+메시지이고, 질문으로 읽히고, 스레드 답글이 없습니다. 리액션은 가벼운 확인 표시로
+쓰이므로 기본적으로 응답으로 봅니다.
+
+질문 판정은 추정입니다. 물음표가 있거나, 한국어 의문 어미(`나요`, `까요`, `인가요`,
+`가능할까요` 등)로 끝나거나, 영어 의문사로 시작하면 질문으로 봅니다.
+
+```sh
+mcp-kit-cli slackFindUnansweredTool <channel> [limit] [since] [until] [hours] [timeoutMs] [mentioning] [ignoreReactions] [followUpMinutes]
+```
+
+| arg | type | null이면 | 설명 |
+|-----|------|----------|------|
+| `channel` | `string` | (null 불가) | 대상 채널 |
+| `limit` | `number \| null` | `100` | 가져올 메시지 수 |
+| `since` | `string \| null` | `hours`만큼 되돌아감 | 시작 시각 |
+| `until` | `string \| null` | 현재까지 | 끝 시각 |
+| `hours` | `number \| null` | `24` | 되돌아볼 시간 |
+| `timeoutMs` | `number \| null` | `10000` | 요청 하나에 허용할 시간(ms) |
+| `mentioning` | `string \| null` | 전체 | 이 사람을 멘션한 질문만 고름 (`@jane`, `jane`) |
+| `ignoreReactions` | `boolean \| null` | 리액션을 응답으로 봄 | `true`면 리액션이 달린 질문도 미응답으로 봄 |
+| `followUpMinutes` | `number \| null` | `60` | 질문 뒤 다른 사람의 채널 발언을 몇 분까지 세어 볼지 |
+
+**Returns** `{ scope, channel, channelId, window, messageCount, participants, unansweredCount, unanswered }`
+
+`unanswered`의 각 항목은 `Message`에 `mentionedUsers`, `reactionCount`,
+`followUpsInChannel`이 붙은 형태입니다. `followUpsInChannel`이 0이 아니면 스레드가
+아니라 채널에서 이미 답했을 수 있으므로, 그 발언을 보고 판단합니다.
+
+```sh
+mcp-kit-cli slackFindUnansweredTool dev null null null 48 null '@jane'
+# → {"unansweredCount":2,"unanswered":[{"user":"bob","text":"@jane 배포 일정 확인 가능할까요?","mentionedUsers":["jane"],"reactionCount":0,"followUpsInChannel":0}],...}
+```
+
+#### `slack_project_status`
+
+대화를 스레드 단위 주제로 묶고, 진행 상황을 가리키는 낱말이 걸린 메시지 수를 주제마다
+세어 줍니다. 최근 활동이 늦은 주제가 먼저 옵니다.
+
+```sh
+mcp-kit-cli slackProjectStatusTool <channel> [threadTs] [limit] [since] [until] [hours] [timeoutMs]
+```
+
+인자는 `slack_extract_action_items`와 같습니다.
+
+**Returns** `{ scope, channel, channelId, window, messageCount, participants, keywords, threadCount, threads }`
+
+`threads`의 각 항목은 `{ threadTs, messageCount, participants, lastActivity, statusSignals, messages }`입니다.
+
+```sh
+mcp-kit-cli slackProjectStatusTool dev null 300 null null 168
+# → {"threadCount":11,"threads":[{"threadTs":"1796530200.000300","messageCount":6,"lastActivity":"2026-12-06T09:12:00.000Z","statusSignals":2,...}]}
+```
+
 ## Environment Variables
 
 | 변수 | 쓰는 곳 | 없으면 |
 |------|---------|--------|
 | `TMDB_API_KEY` | 영화 도구 (v3 API 키) | 빌드에 심긴 자격 증명을 씀. 그것도 없으면 `Error: ...` |
 | `TMDB_ACCESS_TOKEN` | 영화 도구 (읽기 액세스 토큰) | 위와 같음. `TMDB_API_KEY`와 둘 중 하나면 됨 |
+| `SLACK_BOT_TOKEN` | Slack 도구 (봇 토큰 `xoxb-`) | `Error: Slack credentials missing — ...` |
+| `SLACK_USER_TOKEN` | `slack_search_messages`, 사용자로서 호출할 때 (`xoxp-`) | 봇 토큰으로 대신 시도하고, 검색은 `not_allowed_token_type` |
 | `WHITE_FN` | MCP 서버 | 모든 도구를 노출 |
 | `BLACK_FN` | MCP 서버 | 제외하는 도구 없음 |
+
+Slack 토큰은 TMDB와 달리 **빌드에 심지 않습니다.** 워크스페이스의 대화와 쓰기 권한을
+쥔 값이라, 번들에 들어가면 그것을 받은 모든 사람이 워크스페이스에 들어올 수 있습니다.
 
 ## Skill Installation
 

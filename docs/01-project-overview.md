@@ -2,7 +2,7 @@
 
 ## Core Position & Purpose
 
-**mcp-kit** is a single repository for building and shipping a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server. One repository maps to one published package (`@julong/mcp-kit`), providing both CLI tools and an MCP server interface. The primary goal is to enable AI assistants (Claude, etc.) to look up KRW exchange rates, TMDB movie listings, and the host machine's battery, memory, CPU, and disk usage directly through the MCP protocol.
+**mcp-kit** is a single repository for building and shipping a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server. One repository maps to one published package (`@julong/mcp-kit`), providing both CLI tools and an MCP server interface. The primary goal is to enable AI assistants (Claude, etc.) to look up KRW exchange rates, TMDB movie listings, the host machine's battery, memory, CPU, and disk usage, and Slack workspace activity directly through the MCP protocol.
 
 ## Target Users
 
